@@ -1,0 +1,116 @@
+import { Router } from 'express';
+import rateLimit from 'express-rate-limit';
+import { requireUser, requireAdmin, can } from '../middleware/auth.js';
+import { validate } from '../middleware/common.js';
+import * as v from '../validators/schemas.js';
+import * as auth from '../controllers/auth.js';
+import * as store from '../controllers/store.js';
+import * as shop from '../controllers/shop.js';
+import * as admin from '../controllers/admin.js';
+import { dashboard } from '../controllers/analytics.js';
+import { imageUpload } from '../services/upload.js';
+
+const limit = (max, minutes) => rateLimit({ windowMs: minutes * 60e3, limit: max, standardHeaders: 'draft-7', legacyHeaders: false, message: { message: 'Too many attempts. Please wait a few minutes.' } });
+const authLimit = limit(20, 15), formLimit = limit(15, 15);
+const r = Router();
+
+// Authentication
+r.post('/auth/register', authLimit, validate(v.auth.register), auth.register);
+r.post('/auth/login', authLimit, validate(v.auth.login), auth.login);
+r.post('/auth/logout', auth.logout);
+r.post('/auth/forgot-password', authLimit, validate(v.auth.forgot), auth.forgot);
+r.post('/auth/reset-password', authLimit, validate(v.auth.reset), auth.reset);
+r.get('/auth/me', requireUser, auth.me);
+
+// Public storefront
+r.get('/store/home', store.home);
+r.get('/store/settings', store.settings);
+r.get('/categories', store.categories);
+r.get('/products', store.products);
+r.get('/products/suggest', store.suggest);
+r.get('/products/:slug', store.productBySlug);
+r.post('/products/:id/reviews', requireUser, validate(v.review), store.addReview);
+r.get('/shipping/serviceability/:pin', limit(30, 5), store.pincode);
+r.get('/coupons/available', store.publicCoupons);
+r.post('/newsletter', formLimit, validate(v.newsletter), store.subscribe);
+r.post('/contact', formLimit, validate(v.contact), store.contact);
+
+// Signed-in customer
+r.put('/account/profile', requireUser, validate(v.auth.profile), auth.updateProfile);
+r.put('/account/password', requireUser, authLimit, validate(v.auth.change), auth.changePassword);
+r.get('/account/addresses', requireUser, auth.listAddresses);
+r.post('/account/addresses', requireUser, validate(v.address), auth.saveAddress);
+r.put('/account/addresses/:id', requireUser, validate(v.address), auth.saveAddress);
+r.delete('/account/addresses/:id', requireUser, auth.deleteAddress);
+r.get('/account/notifications', requireUser, shop.myNotifications);
+r.get('/cart', requireUser, shop.cart);
+r.post('/cart/items', requireUser, validate(v.cartItem), shop.addItem);
+r.put('/cart/items/:id', requireUser, validate(v.cartQty), shop.updateItem);
+r.delete('/cart/items/:id', requireUser, shop.removeItem);
+r.post('/cart/coupon', requireUser, limit(30, 15), validate(v.coupon), shop.applyCoupon);
+r.delete('/cart/coupon', requireUser, shop.removeCoupon);
+r.get('/wishlist', requireUser, shop.wishlist);
+r.put('/wishlist/:id', requireUser, shop.addWish);
+r.delete('/wishlist/:id', requireUser, shop.removeWish);
+r.post('/orders', requireUser, limit(20, 15), validate(v.checkout), shop.checkout);
+r.get('/orders', requireUser, shop.myOrders);
+r.get('/orders/:id', requireUser, shop.myOrder);
+r.post('/orders/:id/cancel', requireUser, shop.cancelMine);
+r.post('/orders/:id/pay', requireUser, shop.retryPayment);
+r.post('/orders/:id/verify', requireUser, validate(v.verifyPayment), shop.verifyPayment);
+r.post('/orders/:id/payment-failed', requireUser, shop.paymentFailed);
+
+// Admin
+r.post('/admin/auth/login', authLimit, validate(v.auth.login), auth.adminLogin);
+r.post('/admin/auth/logout', auth.adminLogout);
+const a = Router();
+a.use(requireAdmin);
+a.get('/auth/me', auth.adminMe);
+a.get('/analytics', can('dashboard'), dashboard);
+const resource = (path, area, c, schema) => {
+  a.get(`/${path}`, can(area), c.list);
+  a.get(`/${path}/:id`, can(area), c.get);
+  a.post(`/${path}`, can(area), validate(schema), c.create);
+  a.put(`/${path}/:id`, can(area), validate(schema), c.update);
+  a.delete(`/${path}/:id`, can(area), c.remove);
+};
+resource('products', 'catalog', admin.products, v.product);
+resource('categories', 'catalog', admin.categories, v.category);
+resource('subcategories', 'catalog', admin.subcategories, v.subcategory);
+resource('coupons', 'marketing', admin.coupons, v.couponAdmin);
+resource('banners', 'marketing', admin.banners, v.banner);
+resource('campaigns', 'marketing', admin.campaigns, v.campaign);
+a.post('/upload', imageUpload.single('image'), admin.upload);
+a.get('/inventory', can('inventory'), admin.inventory);
+a.get('/inventory/history', can('inventory'), admin.inventoryHistory);
+a.post('/inventory/:id/adjust', can('inventory'), validate(v.stockAdjust), admin.adjustStock);
+a.get('/reviews', can('reviews'), admin.reviews);
+a.put('/reviews/:id', can('reviews'), validate(v.reviewStatus), admin.moderateReview);
+a.delete('/reviews/:id', can('reviews'), admin.deleteReview);
+a.get('/orders', can('orders'), admin.orders);
+a.get('/orders/:id', can('orders'), admin.orderDetail);
+a.get('/orders/:id/invoice', can('orders'), admin.invoice);
+a.put('/orders/:id/status', can('orders'), validate(v.orderStatus), admin.updateStatus);
+a.post('/orders/:id/refund', can('payments'), validate(v.refund), admin.refund);
+a.get('/payments', can('payments'), admin.payments);
+a.get('/shipping', can('shipping'), admin.shipments);
+a.post('/shipping/:id/create', can('shipping'), admin.createShipment);
+a.post('/shipping/:id/awb', can('shipping'), admin.awb);
+a.post('/shipping/:id/label', can('shipping'), admin.label);
+a.get('/shipping/:id/track', can('shipping'), admin.track);
+a.post('/shipping/:id/cancel', can('shipping'), admin.cancelShipment);
+a.get('/customers', can('customers'), admin.customers);
+a.get('/customers/:id', can('customers'), admin.customer);
+a.put('/customers/:id/active', can('customers'), validate(v.active), admin.setCustomerActive);
+a.get('/notifications', can('notifications'), admin.notifications);
+a.put('/notifications/read', can('notifications'), admin.markRead);
+a.put('/notifications/:id/read', can('notifications'), admin.markRead);
+a.get('/settings', can('settings'), admin.readSettings);
+a.put('/settings', can('settings'), validate(v.settings), admin.saveSettings);
+a.get('/integrations', can('settings'), admin.integrations);
+a.get('/users', can('admins'), admin.admins);
+a.post('/users', can('admins'), validate(v.adminUser), admin.createAdmin);
+a.put('/users/:id', can('admins'), validate(v.adminUser), admin.updateAdmin);
+a.delete('/users/:id', can('admins'), admin.removeAdmin);
+r.use('/admin', a);
+export default r;

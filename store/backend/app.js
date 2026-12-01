@@ -1,0 +1,25 @@
+import express from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import cookieParser from 'cookie-parser';
+import rateLimit from 'express-rate-limit';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { env } from './config/env.js';
+import routes from './routes/index.js';
+import webhooks from './webhooks/index.js';
+import { csrfGuard, notFound, errorHandler } from './middleware/common.js';
+
+const dir = path.dirname(fileURLToPath(import.meta.url));
+export const app = express();
+app.set('trust proxy', 1);
+app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
+app.use(cors({ origin: env.clientUrl, credentials: true }));
+app.use(express.json({ limit: '300kb', verify: (req, _res, buf) => { if (req.originalUrl.startsWith('/api/webhooks/')) req.rawBody = buf; } }));
+app.use(cookieParser());
+app.use('/demo', express.static(path.join(dir, 'public/demo'), { maxAge: '1d' }));
+app.get('/api/health', (_req, res) => res.json({ ok: true }));
+app.use('/api/webhooks', webhooks);
+app.use('/api', rateLimit({ windowMs: 60e3, limit: 600, standardHeaders: 'draft-7', legacyHeaders: false }), csrfGuard, routes);
+app.use(notFound);
+app.use(errorHandler);
